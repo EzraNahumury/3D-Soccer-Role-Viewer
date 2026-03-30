@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -9,12 +9,14 @@ const palette = {
   red: "#b40e0e",
   lime: "#d9ff1f",
   green: "#20c61a",
+  orange: "#f97316",
+  gray: "#94a3b8",
   navy: "#0f3d3f",
   white: "#f8fafc",
   dark: "#0f172a",
   field: "#117a32",
   bg: "#07111f",
-  active: "#f59e0b",
+  active: "#94a3b8",
 };
 
 const roleOrder = [
@@ -60,9 +62,21 @@ const roleMarkers = [
 
 type RoleMarker = (typeof roleMarkers)[number];
 
+function markerKey(marker: { role: string; x: number; z: number }) {
+  return `${marker.role}:${marker.x.toFixed(2)}:${marker.z.toFixed(2)}`;
+}
+
 function markerStyleForRole(role: string) {
-  if (["GK", "SW", "LW", "RW", "ST"].includes(role)) {
-    return { fill: palette.navy, text: palette.white };
+  if (["LW", "RW", "ST", "CF"].includes(role)) {
+    return { fill: palette.green, text: palette.white };
+  }
+
+  if (["SW"].includes(role)) {
+    return { fill: palette.red, text: palette.white };
+  }
+
+  if (["GK"].includes(role)) {
+    return { fill: palette.orange, text: palette.white };
   }
 
   if (["LB", "CB", "RB", "LWB", "RWB"].includes(role)) {
@@ -71,10 +85,6 @@ function markerStyleForRole(role: string) {
 
   if (["LM", "DM", "CM", "AM", "RM"].includes(role)) {
     return { fill: palette.lime, text: palette.dark };
-  }
-
-  if (["CF"].includes(role)) {
-    return { fill: palette.green, text: palette.white };
   }
 
   return { fill: palette.navy, text: palette.white };
@@ -104,6 +114,8 @@ type FieldViewerProps = {
 
 export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const selectedMarkerKeysRef = useRef<string[]>([]);
+  const [isVerticalView, setIsVerticalView] = useState(false);
   const emitSelectionChangeEvent = useEffectEvent((roles: string[]) => {
     onSelectionChange?.(roles);
   });
@@ -179,6 +191,8 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     const clickableMeshes: THREE.Mesh[] = [];
+    const textMeshes: THREE.Mesh[] = [];
+    const textEntries: Array<{ mesh: THREE.Mesh; textMesh: THREE.Mesh }> = [];
     let pointerDownX = 0;
     let pointerDownY = 0;
 
@@ -199,6 +213,7 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
         let largestMesh: THREE.Mesh | null = null;
         let largestArea = -1;
         const markerEntries: Array<{
+          key: string;
           mesh: THREE.Mesh;
           textMesh?: THREE.Mesh;
           role: string;
@@ -234,6 +249,10 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
         const activeEntries = new Set<(typeof markerEntries)[number]>();
 
         const emitSelectionChange = () => {
+          selectedMarkerKeysRef.current = Array.from(activeEntries).map(
+            (entry) => entry.key
+          );
+
           const roles = Array.from(
             new Set(Array.from(activeEntries).map((entry) => entry.role))
           )
@@ -301,6 +320,7 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
             }
 
             markerEntries.push({
+              key: markerKey({ role, x: worldPosition.x, z: worldPosition.z }),
               mesh: child,
               role,
               x: worldPosition.x,
@@ -350,12 +370,17 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
               color: nearest ? nearest.style.text : palette.white,
               roughness: 0.9,
               metalness: 0.01,
+              depthTest: false,
+              depthWrite: false,
             });
 
             if (nearest) {
               nearest.textMesh = child;
+              textEntries.push({ mesh: nearest.mesh, textMesh: child });
             }
 
+            child.renderOrder = 12;
+            textMeshes.push(child);
             clickableMeshes.push(child);
           } else if (
             name.includes("rectangle") ||
@@ -370,12 +395,26 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
           child.receiveShadow = false;
         });
 
+        for (const entry of markerEntries) {
+          if (!selectedMarkerKeysRef.current.includes(entry.key)) {
+            continue;
+          }
+
+          activeEntries.add(entry);
+          applyMarkerStyle(entry, true);
+        }
+
         box.setFromObject(root);
         box.getSize(size);
         box.getCenter(center);
 
         root.position.sub(center);
         root.position.y += size.y * 0.5;
+
+        for (const textMesh of textMeshes) {
+          textMesh.userData.basePosition = textMesh.position.clone();
+          textMesh.userData.baseQuaternion = textMesh.quaternion.clone();
+        }
 
         const fieldWidth = size.x;
         const fieldDepth = size.z;
@@ -384,6 +423,12 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
           (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
 
         camera.position.set(0, fitHeight * 1.05, fieldDepth * 0.04);
+        if (isVerticalView) {
+          camera.up.set(1, 0, 0);
+        } else {
+          camera.up.set(0, 0, -1);
+        }
+        camera.lookAt(0, 0, 0);
         controls.target.set(0, 0, 0);
         controls.minDistance = fitHeight * 0.45;
         controls.maxDistance = fitHeight * 2;
@@ -475,6 +520,15 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
     };
 
     const tick = () => {
+      if (isVerticalView) {
+        for (const entry of textEntries) {
+          entry.textMesh.position.copy(entry.mesh.position);
+          entry.textMesh.position.y += 0.03;
+          entry.textMesh.quaternion.copy(camera.quaternion);
+          entry.textMesh.renderOrder = 12;
+        }
+      }
+
       controls.update();
       renderer.render(scene, camera);
       frameId = window.requestAnimationFrame(tick);
@@ -484,7 +538,6 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
     tick();
 
     return () => {
-      emitSelectionChangeEvent([]);
       disposed = true;
       window.removeEventListener("resize", handleResize);
       window.cancelAnimationFrame(frameId);
@@ -510,7 +563,39 @@ export function FieldViewer({ onSelectionChange }: FieldViewerProps) {
       });
       mount.innerHTML = "";
     };
-  }, []);
+  }, [isVerticalView]);
 
-  return <div ref={mountRef} className="h-full w-full" />;
+  return (
+    <div className="relative h-full w-full">
+      <button
+        type="button"
+        aria-label={
+          isVerticalView
+            ? "Kembalikan tampilan 3D ke horizontal"
+            : "Putar tampilan 3D ke vertikal"
+        }
+        title={isVerticalView ? "Tampilan horizontal" : "Tampilan vertikal"}
+        onClick={() => setIsVerticalView((current) => !current)}
+        className="absolute right-4 top-4 z-10 inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-[#0f172a]/85 text-slate-100 shadow-lg shadow-black/30 backdrop-blur transition hover:border-emerald-300/40 hover:bg-[#162238] focus:outline-none focus:ring-2 focus:ring-emerald-300/60"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          className={`h-5 w-5 transition-transform duration-300 ${
+            isVerticalView ? "rotate-90" : ""
+          }`}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M20 11a8 8 0 1 0 2 5.3" />
+          <path d="M20 4v7h-7" />
+        </svg>
+      </button>
+
+      <div ref={mountRef} className="h-full w-full" />
+    </div>
+  );
 }
